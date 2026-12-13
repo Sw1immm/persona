@@ -161,7 +161,7 @@ What an extension contributes where is written in the manifest's `contributes`: 
 | `cloud_hosts` (version 1) | `cloud.` | `id`, `name` (1–40 characters: what the apps call the provider), `vendor` (a short lowercase id the apps draw as text), `custom_actions?` (at most 8, each id once: `id`, `title` (1–40 characters), `safety` (`read`, `confirm` or `destructive`), `confirm` (the confirmation's sentence, required unless `safety` is `read`)) | Process speaks the protocol; a sandboxed program reaches the vendor's API only through `permissions.network` | A provider for rented computers: the manager lists the instances of the user's accounts (`cloud.instances`, `cloud.instance`), binds a computer to its instance at the user's word, and, after the hub's safety gate passed, asks for an action (`cloud.action`: start, stop, reboot, hard reset, force stop, read the addresses back, snapshot, console, or a declared custom action; the optional `cloud.snapshots`; `schema/extension/cloud.schema.json`). Asked by the manager only, each answer held to the schema and re-checked; see "Cloud hosts" below |
 | `code_intelligence` (version 1) | `code_intel.` | `id` (`^[a-z0-9][a-z0-9_-]{0,63}$`), `name?` (1–80 characters), `capabilities` (at least one, each once: `definition`, `implementation`, `references`, `hover`, `symbols`; `workspace_symbols` and `call_hierarchy` are reserved and not asked yet), `languages?` (Language Server Protocol ids, each once, at most 64) | Process speaks the protocol | Code intelligence for the built-in file viewer: where a name is defined or implemented, where it is used, what it is, and a file's outline (`code_intel.status`, `code_intel.definition`, `code_intel.implementation`, `code_intel.references`, `code_intel.hover`, `code_intel.symbols`; `schema/extension/code_intelligence.schema.json`); see "Code intelligence for the file viewer" below |
 | `track_kinds` (version 1, #14574) | `track_kinds.` | `id`, `title`, `config` (`schema: 1`, the declarative `assistantwire.TrackKindConfig`: template, context, categories, rhythms, attention, supervision, usage, assembly, capture target, channels and sidebar) | Declarative only; the manager validates every field and option | The headless assistant track registry and execution policy. The optional `space-conversations` extension contributes the `space` kind. An extension-provided kind is read-only through the custom-kind API; disabling its provider hides its surface but preserves existing records and conversations. |
-| `web_shells` (version 1, #15396) | — | `id` (`a-z0-9_-`, not `builtin` / `default`), `name` (1–40 characters), `description?` (≤ 200 characters), `dir` (a directory in the package containing `index.html`) | Declarative is enough; every file stays inside `dir` (no symlinks or hidden files, ≤ 512 files, ≤ 8 MiB per file, ≤ 16 MiB total) | Opt-in custom Web/Desktop frontend shells served on the hub origin (**Settings › Advanced › Appearance**, `GET /api/v1/extensions/-/web-shells`), with a guaranteed `?shell=builtin` escape hatch and `/pake/*` fallback to the built-in OPAQUE assets; see "Web shells" below |
+| `web_shells` (version 1, #15396) | — | `id` (`a-z0-9_-`, not `builtin` / `default`), `name` (1–40 characters), `description?` (≤ 200 characters), `dir` (a directory in the package containing `index.html`) | Declarative is enough; every file stays inside `dir` (no symlinks or hidden files, ≤ 512 files, ≤ 8 MiB per file, ≤ 16 MiB total) | Opt-in custom Web/Desktop frontend shells served on the hub origin (**Settings › Appearance**, `GET /api/v1/extensions/-/web-shells`), with a guaranteed `?shell=builtin` escape hatch and `/pake/*` fallback to the built-in OPAQUE assets; see "Web shells" below |
 | `web_surfaces` (version 1, #23336) | — | `id`, `name`, `description?`, `dir` | Declarative is enough. The bundle directory and its contents are link-free | [Read-only Web surfaces](#read-only-web-surfaces) for Settings v2 |
 
 Extension points the hub doesn't know: the extension still installs (it may be written for a newer hub), that item has no effect, and the preview and list show a warning. When adding extension points later (knowledge base sources, link recognition…), add a row to this table.
@@ -2295,7 +2295,7 @@ The way out is a shorter data directory (`PERSONA_HOME`) or manager directory (`
 
 **Linux**: `bwrap` (bubblewrap) + `systemd-run --user --scope` (`server/internal/extension/sandbox`):
 
-- New user, PID, network, IPC and UTS namespaces; system directories (`/usr`, `/bin`, `/lib*`, `/etc`, `/opt`) are read-only, the sandbox's own root is read-only too, `/tmp` is a private empty directory, and **the home directory is invisible** (its path can't be written to either);
+- New user, PID, network, IPC and UTS namespaces; system directories (`/usr`, `/bin`, `/lib*`, `/etc`, `/opt`) are read-only (one that is a symbolic link is bound only when it points into another system directory, as merged-usr's `/bin -> usr/bin` does; a link elsewhere, such as `/opt -> /data` on a data disk that also holds home directories, is left out and the hub logs it once, #31217), the sandbox's own root is read-only too, `/tmp` is a private empty directory, and **the home directory is invisible** (its path can't be written to either);
   the package directory is read-only, while its own data directory (`PERSONA_EXTENSION_DATA`, also `HOME`) and run directory (`~/.persona/extensions/run/<id>/`: its HTTP socket, the proxy socket, and with `agent_runtimes` the socket that leads to the node's `runtime.sock`) are writable.
 - The network namespace has only loopback: the sandbox's first process is `personad __sandbox-run` (personad mounted read-only at `/run/persona/personad`), which forwards `127.0.0.1:3128` on the sandbox's own loopback to the proxy's
   unix socket, then runs the extension's program (stdin / stdout / stderr as-is, signals forwarded, exit code passed through). So any language's HTTP client works as long as it honors `HTTP(S)_PROXY` (Node's native `fetch` and `WebSocket` through `NODE_USE_ENV_PROXY`, set by the hub), with no SDK changes; only to reach local services on the hub machine you write `host.persona.internal`, not a loopback address ("Egress" above).
@@ -3006,6 +3006,13 @@ Postgres retains the complete envelope and payload string, not a regenerated ind
 Release integration fixes the official key id at `3cce0f471911a1cf` and the final source address at `https://github.com/nwverse/persona-extensions`. Embedding signatures does not rotate that key. Publishing private keys stay outside repository files, logs and tests and are available only to the signing step. Repository cutover, package publication and visibility changes are separate release gates; a passing fixture is not final-key or production verification.
 
 ### Private market keys
+
+`Record.VerifiedProvenance` and `Preview.VerifiedProvenance` check the package's verified signer against the
+current marketplace record. Only the compiled-in pin at the official source yields `official_signed`. A private
+signer must still be trusted (`third_party_signed`), even if a different trusted key now signs the catalog.
+An unverified package from a keyless market, a local upload or a development directory is `unsigned`. A removed
+key or a failed check is invalid, not unsigned. Removing the last key does not let automatic upgrades replace
+signed code with unsigned code. These checks do not change the owner's sandbox settings.
 
 A nonofficial marketplace the owner publishes (a private repository, a site of their own) can be given one or more Ed25519 public keys, at most 8, so that rotation can overlap (`market add --key`, `market key add|remove`, `POST /markets` `keys`, `POST|DELETE /markets/{id}/keys`, or the admin UI's **Signing keys**). They are stored per marketplace in `plugin_markets.trusted_keys` (a JSON array; empty for every marketplace that existed before, so an upgraded manager changes nothing) and shown whole, since they are public.
 
@@ -4053,8 +4060,12 @@ Integrations and catalog cards.
 `launcher` is `{name, base_url, query_id}`: only for `launcher_section`; the extension uses `query_id` to call the hub's `gateway.http` (like `quota.http` in "Usage quota":
 `${launcher_key}` is filled in by the side holding the key, sent only to this gateway, at most 16 requests per call), invalid once drawing is done. Other slots that need to read a launcher's gateway use `gateway.open` ("Usage quota", "Outside the launcher page").
 
-**View**: `{title?, sections: [{title?, footer?, items: [item], more?}], state?, refresh_after?, search?, filter?}`. `state` belongs to the extension (which page, which tab); the app sends it back as-is on the next draw and on button taps, at most 16 KB.
+**View**: `{title?, sections: [{title?, footer?, items: [item], more?}], state?, no_cache?, refresh_after?, search?, filter?}`. `state` belongs to the extension (which page, which tab); the app sends it back as-is on the next draw and on button taps, at most 16 KB.
 `refresh_after`: see "UI slots", "Refresh"; `search`, `filter`, `more`: see "UI version 3" below.
+
+Set `View.no_cache` to `true` on every render or action view that contains sensitive data, even in a plain `row.value`.
+Clients must not persist the snapshot or its `state` in a local cache. Web also removes earlier copies of that extension
+page for the current sign-in. Omit the flag or set it to `false` for normal caching. Older clients may ignore it.
 
 | Item `type` | Fields | Drawn as |
 | --- | --- | --- |
@@ -4122,6 +4133,16 @@ original contribution ID. An extension with only static custom pages can declare
 On Web, a declarative extension page can push its own discovered custom subpage by setting `push.ui` to that
 page's ID. An `extension_page` stays out of the sidebar. Browser Back returns to the previous page, and the
 standard-view button follows the manifest's `fallback_ui`.
+
+Before installation, the owner sees each page's ID, whether it can call the extension, and which actions
+ask for confirmation. The permission digest binds those declarations, not the files. A new privileged page,
+an added action or a weaker confirmation requirement needs approval. Removing actions or requiring stronger
+confirmation does not. Automatic upgrades compare all other permissions against the saved digest, using the
+installed page contracts (or the older format without pages) after checking for expansion.
+
+The sealed page's `ConsentDigest()` covers its ID, tier, allowed actions and effective metadata. Its execution
+`Digest()` still binds the entry, files and privileged backend artifact. Styling and backend fixes can therefore
+rotate a running page without expanding install permissions. Neither digest is itself a grant or revives a revoked one.
 
 The installer verifies and seals the package's declared Web files. The Hub owner starts a restricted Agent
 review before granting access to the current page. Both an exact passing receipt and an active grant are required.
@@ -5361,7 +5382,7 @@ In the `MOCK_EXTENSIONS=1` mock hub, `example-gateway` has a `today` widget (fiv
 ## Personal Agent sources
 
 Each `agent_sources` entry is a personal Agent source on the Agents page (the hub has no sources of its own; all Agents-page sources come from extensions); no app changes needed:
-the endpoints remain `/api/v1/agents*` (`docs/protocol/protocol.md` ("Personal Agents")), session ids are `<contribution id>:<sessionKey>`, grouped and named by `provider`.
+the endpoints remain `/api/v1/agents*` (`docs/protocol/protocol.md` ("Personal Agent source status")), session ids are `<contribution id>:<sessionKey>`, grouped and named by `provider`.
 Used to connect directly to a personal Agent service (e.g. one with real-time push, avoiding the once-a-minute polling used by the Lark gateway).
 
 - **id**: cannot duplicate another extension's. Session ids are `<id>:<sessionKey>`, so keeping the id across upgrades preserves app sessions, unread state and cache. The source appears on the Agents page when the extension is enabled and running, and is removed first on disable, uninstall or upgrade
@@ -6637,15 +6658,11 @@ Example manifest fragment for a local RPC program with an HTTP socket:
   for full devices and the manager-only transcription socket described under “Transcription”. The declaration adds no
   RPC for retrieving secrets or arbitrary recordings, and no new socket permission for Deno source extensions.
 
-**W1-08 handoff (#30994).** Move the existing `volc` manifest, translations and program into a default-off standard registration
-with the same extension ID, contribution IDs, `key`, settings and storage identity. Keep the existing host allowlist. Replace
-only the synthetic `meetings` property with the binding above. Preserve the recording installation pin and test upgrade,
-rollback and official handoff with saved keys. A new named permission requires explicit consent; do not substitute old
-full access or silently grant it. Once the standard registration owns the program, remove `extmgr/volc_extension.go` and
-the special cases in registration, detail, save and Assistant settings. Update setup, integration reads and the separate
-Voice upstream together: keep the existing trusted built-in or verified predecessor check, never trust an ID alone or
-share credentials with arbitrary providers. Remove `builtinext.Volc`, `ProvideVolc` and `VolcSpeech` (seven exports to four).
-The separate Voice recording experience does not move with this contract.
+**Volcengine speech (#30994).** The [Volcengine extension](volcengine-speech.md) uses this contract both as
+`personad volc` and as the standalone `volc` executable. It starts off. A legacy installation must approve
+`speech.provide` before the program can use the existing sealed `key`. Approval preserves preferences, storage identity
+and the `volc/volc` recording pin. The setup offer and the separate built-in Voice upstream recognize only the built-in
+or its verified official successor, never an unrelated provider with the same ID.
 
 ## Built-in voice extension (`personad voice`)
 
@@ -6822,7 +6839,7 @@ App-configured upstreams need no hub restart: changing settings/keys restarts th
 
 - **Packaging & limits**: every file under `dir` must be a regular file inside the package (no symlinks, no hidden path segments, `index.html` required, at most 512 files, 8 MiB per file, and 16 MiB total per web shell). `personad extension pack` bundles every declared `web_shells[].dir`, and `personad extension` previews and installs check these bounds before accepting a package.
 - **Discovery & multi-manager consistency**: enabled contributions are merged across managers in default-first order by `GET /api/v1/extensions/-/web-shells` (also in `extwire.KeptRoutes`), deduplicated by `<extension>/<shell-id>` so every listed entry matches the manager that serves it. `extensions.report` carries only lightweight descriptors and content digests (`WebShellRef`); the hub fetches one shell's static files on demand via `HubWebShellBundle` (`web_shell.bundle`) and caches them in memory by digest, keeping reports well below `bus.MaxMessage`.
-- **Opt-in same-origin activation**: installing a `web_shells` extension never activates it automatically, and cross-site GET `?shell=...` links cannot activate a custom shell. The user opts in explicitly per browser from **Settings › Advanced › Appearance**, clearing built-in Service Worker caches before reload. Over HTTPS the browser stores `__Host-persona_web_shell` (`Secure`, `Path=/`, `SameSite=Lax`, no `Domain`) and the hub ignores unprefixed `persona_web_shell`, preventing a sibling subdomain under the same registrable domain from switching the App to another installed shell via a parent-domain cookie ([architecture.md](../server/architecture.md) ("Browser cookie isolation")). Over plain HTTP (LAN / localhost) it uses `persona_web_shell`. Whenever a request carries more than one cookie with the active shell cookie name, the hub fails closed to the built-in Web UI. Native mobile clients ignore `web_shells`.
+- **Opt-in same-origin activation**: installing a `web_shells` extension never activates it automatically, and cross-site GET `?shell=...` links cannot activate a custom shell. The user opts in explicitly per browser from **Settings › Appearance**, clearing built-in Service Worker caches before reload. Over HTTPS the browser stores `__Host-persona_web_shell` (`Secure`, `Path=/`, `SameSite=Lax`, no `Domain`) and the hub ignores unprefixed `persona_web_shell`, preventing a sibling subdomain under the same registrable domain from switching the App to another installed shell via a parent-domain cookie ([architecture.md](../server/architecture.md) ("Browser cookie isolation")). Over plain HTTP (LAN / localhost) it uses `persona_web_shell`. Whenever a request carries more than one cookie with the active shell cookie name, the hub fails closed to the built-in Web UI. Native mobile clients ignore `web_shells`.
 - **Same-origin API & Service Worker isolation**: when selected, the hub serves the extension's bundle on the hub origin with `X-Persona-Web-Shell`, `Vary: Cookie`, private cache headers, and `<base>` rewriting for reverse-proxy subpaths; `/pake/*` falls back to built-in OPAQUE assets when unbundled. Custom Web Shells cannot register a Hub-origin Service Worker (`Service-Worker: script` returns `404`), and the built-in Service Worker drops its caches and unregisters itself on `X-Persona-Web-Shell` responses.
 - **Guaranteed fallback**: navigating to `?shell=builtin` on any Web UI path (for example `/?shell=builtin`) bypasses the Service Worker, clears both `__Host-persona_web_shell` (`Path=/`) and legacy `persona_web_shell` cookies server-side, sends `Clear-Site-Data: "cache"` (preserving `localStorage` login tokens), and redirects to a strictly same-origin path back to the built-in Web UI. Disabling or uninstalling the active shell extension automatically falls back to the built-in Web UI.
 - **Safe UI recovery.** Open `/?safe_ui=1` to reach the built-in interface when a shell, theme or extension slot prevents normal use. It uses the same shell and cache reset while keeping `safe_ui=1` on the URL. The page skips extension themes and slots, and keeps the saved theme choice for the next normal visit. Theme validation and painting code loads for a saved theme or when the theme picker opens.

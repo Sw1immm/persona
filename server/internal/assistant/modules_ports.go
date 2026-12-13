@@ -18,7 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/assistant/overviewdigest"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords"
-	"github.com/nwverse/persona/server/internal/assistant/reviews"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/secondopinionadapt"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -46,9 +45,6 @@ func (s *Service) modulePorts() modapi.Ports {
 		Delivery: briefDeliveryPort{s: s},
 		DayRecap: s.knowledge, Prompts: briefPromptPort{},
 		OwnerUtterances: ownerwords.NewPort(ownerWordsHost{s, s}, ownerWordsHost{s, s}), // with its triage, which the Task Workspace runs
-		SecondOpinion:   secondopinionadapt.NewPort(secondOpinionHost{s: s}),
-		WebPublish:      webpublishadapt.NewPort(webPublishHost{viewsHost: viewsHost{s, s, s, s}}),
-		ReviewShares:    reviews.NewPort(s.appCall),
 	}
 }
 
@@ -332,22 +328,11 @@ func (p briefLaterPort) Rows(ctx context.Context, lang, web string, now time.Tim
 	return toBriefBoardRows(rows), total
 }
 
-// ---- SecondOpinionPort ----
+// ---- Scoped reviews ----
 
 type secondOpinionHost struct{ s *Service }
 
-func (h secondOpinionHost) Setting(ctx context.Context, key string, dst any) (bool, error) {
-	if st := h.s.store(); st != nil {
-		return st.Setting(ctx, key, dst)
-	}
-	return false, nil
-}
-func (h secondOpinionHost) PutSetting(ctx context.Context, key string, value any) error {
-	if st := h.s.store(); st != nil {
-		return st.PutSetting(ctx, key, value)
-	}
-	return isolatedreview.ErrUnavailable
-}
+func (h secondOpinionHost) ReviewSettings() secondopinionadapt.Settings { return h.s.store() }
 func (h secondOpinionHost) ResolveReviewPlan(ctx context.Context) (assistantwire.ModelBinding, ai.Config, string, error) {
 	b, err := h.s.models().ResolveModel(ctx, models.PurposeReviewPlan)
 	if err != nil || b.Provider == "" {
@@ -481,8 +466,8 @@ func (s *Service) secondOpinionDecisionInput(ctx context.Context, t Todo) assist
 	}
 	return in
 }
-func (s *Service) recordSecondOpinionPlanOutcome(ctx context.Context, p *TaskPlan, action modapi.SecondOpinionAction) {
-	if port, ok := s.moduleKernel(ctx).SecondOpinion().(*secondopinionadapt.Port); ok && p != nil {
+func (s *Service) recordSecondOpinionPlanOutcome(ctx context.Context, p *TaskPlan, action assistantwire.SecondOpinionAction) {
+	if port := s.sessionReviews.scoped; port != nil && p != nil {
 		port.RecordPlanOutcome(ctx, assistantwire.PlanID(p.ID), action, secondopinionadapt.PlanContentHash(s.secondOpinionPlanInput(p)))
 	}
 }
@@ -493,8 +478,8 @@ func (s *Service) secondOpinionDecisionSnapshot(ctx context.Context, todoID stri
 	}
 	return "", ""
 }
-func (s *Service) recordSecondOpinionDecisionOutcome(ctx context.Context, todoID string, action modapi.SecondOpinionAction, preHash string) {
-	if port, ok := s.moduleKernel(ctx).SecondOpinion().(*secondopinionadapt.Port); ok && todoID != "" {
+func (s *Service) recordSecondOpinionDecisionOutcome(ctx context.Context, todoID string, action assistantwire.SecondOpinionAction, preHash string) {
+	if port := s.sessionReviews.scoped; port != nil && todoID != "" {
 		port.RecordDecisionOutcome(ctx, wireids.TodoID(todoID), action, preHash)
 	}
 }
@@ -615,8 +600,6 @@ func (briefPromptPort) Translate(lang, key string, args map[string]any) string {
 	}
 	return i18n.T(i18n.Lang(lang), key, i18n.Args(args))
 }
-
-// ---- WebPublishPort ----
 
 type webPublishHost struct{ viewsHost }
 

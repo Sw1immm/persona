@@ -23,10 +23,17 @@ type ModuleSwitch db.ModuleSwitch
 
 const cacheMonitorAlias = "cache-monitor"
 
-func BuiltinModuleAliases() []string { return []string{"weekly-review", cacheMonitorAlias} }
+func BuiltinModuleAliases() []string {
+	return []string{"weekly-review", cacheMonitorAlias, "second-opinion", "web-publishing"}
+}
 
 func BuiltinBootstraps(weekly extension.BuiltinBootstrap) map[string]extension.BuiltinBootstrap {
-	return map[string]extension.BuiltinBootstrap{"weekly-review": weekly, cacheMonitorAlias: db.BootstrapOptInBuiltin}
+	return map[string]extension.BuiltinBootstrap{
+		"weekly-review":   weekly,
+		cacheMonitorAlias: db.BootstrapOptInBuiltin,
+		"second-opinion":  db.BootstrapDefaultOnBuiltin,
+		"web-publishing":  db.BootstrapDefaultOnBuiltin,
+	}
 }
 
 // ModuleOptIns combines the opt-ins known by every build with those declared by its modules.

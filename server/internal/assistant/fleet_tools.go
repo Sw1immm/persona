@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/phonetools"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
+	"github.com/nwverse/persona/server/internal/assistant/secondopinionadapt"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/tooltelemetry"
 	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt"
@@ -28,7 +29,6 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/toolfold"
@@ -55,6 +55,8 @@ func (s *Service) mcpCatalog(ctx context.Context, assistant bool) ([]proto.Tool,
 	var agents, assistantOnly []proto.Tool
 	if s.ext != nil {
 		agents, assistantOnly = s.ext.AgentTools(ctx, assistant)
+		agents = webpublishadapt.HideNative(secondopinionadapt.HideNative(agents))
+		assistantOnly = webpublishadapt.HideNative(secondopinionadapt.HideNative(assistantOnly))
 	}
 	tools := append(s.phoneTools(ctx), agents...)
 	if !assistant {
@@ -242,7 +244,7 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 			return []proto.Tool{}, nil
 		}
 		if !assistant && toolSetOf(ctx) == assistantwire.ToolSetDesktop {
-			return webpublishadapt.AgentDiscoveryTools(ctx, s.moduleKernel(ctx).WebPublish(), s.moduleToolIfAvailable, s.id, firstNonEmpty(s.canonical(machine), machine), s.machineTrust, session), nil
+			return s.origins.publishing.AgentDiscoveryTools(ctx, s.id, firstNonEmpty(s.canonical(machine), machine), s.machineTrust, session), nil
 		}
 		if !assistant && session != "" {
 			if err := s.ensureTodosLoaded(ctx); err != nil {
@@ -276,6 +278,9 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 			tools = append(tools, s.homeTerminalTools(ctx, machine, session)...)
 			tools = append(tools, s.inboxReconcileTools(ctx, machine, session)...)
 			tools = exttools.FilterMainSpace(s.guardTools(ctx, machine, session, tools), s.ext, s.agentCallerSpace(ctx, machine, session))
+			if tool, ok := s.sessionReviews.scoped.Tool(ctx); ok && s.agentCallerSpace(ctx, machine, session) == "" {
+				tools = append(tools, tool)
+			}
 			tools = append(tools, s.spaceTools(ctx, machine, session)...) // space_state_update (track_space_md.go)
 		}
 		if !assistant {
@@ -284,12 +289,12 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 			}
 			if lt := s.leaderTools(ctx, machine, session); len(lt) > 0 {
 				tools = append(tools, lt...)
-				if t, ok := s.moduleToolIfAvailable(ctx, modapi.SecondOpinionToolName); ok {
+				if t, ok := s.sessionReviews.scoped.Tool(ctx); ok && s.agentCallerSpace(ctx, machine, session) == "" {
 					tools = append(tools, t)
 				}
 			}
 			tools = append(tools, s.spawnTools(ctx, machine, session)...)
-			tools = append(tools, webpublishadapt.AgentDiscoveryTools(ctx, s.moduleKernel(ctx).WebPublish(), s.moduleToolIfAvailable, s.id, firstNonEmpty(s.canonical(machine), machine), s.machineTrust, session)...)
+			tools = append(tools, s.origins.publishing.AgentDiscoveryTools(ctx, s.id, firstNonEmpty(s.canonical(machine), machine), s.machineTrust, session)...)
 		}
 		cfg := s.a2aConfig(ctx)
 		_, hasA2A := s.a2aStore()
@@ -424,13 +429,16 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	// dispatch are not two independent authorization decisions a registry rebind can race.
 	_, callerGuest, guestErr := s.guestOf(ctx, machine, session)
 	ctx = connector.WithToolCallScope(ctx, callerSpace == "" && !callerGuest, callerGuest)
+	if webpublishadapt.Native(name) {
+		return proto.TextResult("unknown tool "+name, true)
+	}
 	extTool, extResult, extRefused := exttools.BeforeCall(s.ext, assistant, name, callerSpace)
 	if extRefused {
 		tooltelemetry.RecognizeTool(ctx, name)
 		return extResult // NotOfferedResult is already an error result with the exact sentence
 	}
 	if s.ext != nil { // the connectors', Cua's, ego's: ctx is the node's call (its caller going away withdraws a card)
-		if s.ext.ConnectorTool(name) || extTool { // a connector or an extension mcp_tools call is told where it comes from (connector_context.go)
+		if s.ext.ConnectorTool(name) || extTool || name == secondopinionadapt.Alias { // a connector or an extension mcp_tools call is told where it comes from (connector_context.go)
 			cc := s.connectorCallContext(ctx, session)
 			if assistant && machine != "" && session != "" && !s.isRoom(session) && guestErr == nil && !callerGuest {
 				if !s.isBackgroundSession(ctx, session) && (ctx.Value(asideCallerKey{}) == nil || connector.WorkspaceOperation(name) == "") {
@@ -441,6 +449,14 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 				ctx = connector.WithoutOwnerCaller(ctx)
 			}
 			ctx = connector.WithCallContext(ctx, cc)
+		}
+		if name == secondopinionadapt.Alias || name == secondopinionadapt.Tool {
+			if !assistant {
+				if _, _, ok := s.leaderTask(ctx, machine, session); !ok {
+					return proto.TextResult("unknown tool "+name, true)
+				}
+			}
+			return s.sessionReviews.scoped.Call(ctx, machine, session, args, assistant)
 		}
 		callerMachine := machine
 		if name == "browser_fetch_download" {
@@ -476,18 +492,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	if !assistant && name == "task_review" {
 		return s.leaderTaskReview(ctx, machine, session, args)
 	}
-	if !assistant && name == modapi.SecondOpinionToolName {
-		if _, _, ok := s.leaderTask(ctx, machine, session); ok {
-			if out, err, ran := s.runModuleTool(ctx, machine, session, name, args); ran {
-				if err != nil {
-					return proto.TextResult(err.Error(), true)
-				}
-				return proto.TextResult(out, false)
-			}
-		}
-		return proto.TextResult("unknown tool "+name, true)
-	}
-	if name == modapi.WebPublishToolName {
+	if name == assistantwire.ArtifactToolName {
 		ctx = webpublishadapt.WithNodeOrigin(ctx, origin)
 		if !assistant {
 			if out, err, ran := s.runModuleTool(ctx, machine, session, name, args); ran {

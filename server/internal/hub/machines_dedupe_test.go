@@ -43,3 +43,17 @@ func TestDedupeMachinesByUIDKeepsFirst(t *testing.T) {
 		t.Fatalf("got %v, want only [first]", ids)
 	}
 }
+
+// A computer that waits to be confirmed keeps its card and hides no other, whichever is reported first: the apps
+// confirm or reject it on that card.
+func TestDedupeMachinesByUIDLeavesPendingCards(t *testing.T) {
+	confirmed := proto.Machine{ID: "old", Manager: "assistant", MachineUID: "uid"}
+	pending := proto.Machine{ID: "added", Manager: "assistant", MachineUID: "uid", Trust: trustPending}
+	alias := proto.Machine{ID: "alias", Manager: "assistant", MachineUID: "uid"}
+	for _, list := range [][]proto.Machine{{confirmed, pending, alias}, {pending, confirmed, alias}} {
+		got := machineIDs(dedupeMachinesByUID(list))
+		if len(got) != 2 || got[0] != list[0].ID || got[1] != list[1].ID {
+			t.Fatalf("got %v from %v, want the pending card, the confirmed one and no alias", got, machineIDs(list))
+		}
+	}
+}

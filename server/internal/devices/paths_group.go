@@ -130,9 +130,15 @@ func (d *Devices) fleetRegroup() {
 	}
 	var groups, pending []*group
 	byKey := make(map[string]*group, len(all))
+	// An entry that waits to be confirmed is a computer of its own whatever uid its node reports (hub
+	// machine_trust.go). The uid is the node's own word: merged on it, the entry's connection would carry a confirmed
+	// computer's calls, and the apps would lose the card they confirm or reject it on. It merges once the handover no
+	// longer lists it. While the hub cannot say which wait (PendingUnknown) the groups stay as the uids make them:
+	// it and the assistant keep every computer out until it can.
+	waits := func(p *nodePath) bool { return p.src != nil && slices.Contains(cfgSnapshot.Pending, p.src.cfg.ID) }
 	for _, p := range all {
 		k := "p:" + p.key
-		if uid := f.uids[p.key]; uid != "" {
+		if uid := f.uids[p.key]; uid != "" && !waits(p) {
 			k = "u:" + uid
 		}
 		if byKey[k] == nil {

@@ -191,3 +191,48 @@ func BenchmarkBetterPathSteady(b *testing.B) {
 		}
 	}
 }
+
+// An entry that waits to be confirmed stays a computer of its own whatever uid its node reports: merged, its
+// connection would carry a confirmed computer's calls, and the apps would have no card to confirm it on. It merges
+// once the handover no longer lists it.
+func TestFleetRegroupKeepsAPendingEntryApart(t *testing.T) {
+	d := New(Options{Hub: &fakeHost{}})
+	old := newMachine(d, MachineConfig{ID: "old", Kind: "link"})
+	added := newMachine(d, MachineConfig{ID: "added", Kind: "link"})
+	d.addEntry(old)
+	d.addEntry(added)
+	handover := func(pending ...string) {
+		d.mu.Lock()
+		d.cfg.Pending = pending
+		d.mu.Unlock()
+		d.fleetRegroup()
+	}
+	handover("added")
+	d.learnUID(cfgPath(old), "shared")
+	d.learnUID(cfgPath(added), "shared")
+	if got := d.machineByID("added"); got != added {
+		t.Fatalf("the pending entry stands for %q", got.cfg.ID)
+	}
+	if ms, st := d.machinesNow(), d.states(); len(ms) != 2 || len(st.Absorbed) != 0 {
+		t.Fatalf("pending: %d machines listed, absorbed %v", len(ms), st.Absorbed)
+	}
+	if ps := d.pathsOf(old); len(ps) != 1 || ps[0].src != old {
+		t.Fatalf("the confirmed computer is reached through %d paths", len(ps))
+	}
+
+	handover() // confirmed
+	if got := d.machineByID("added"); got != old {
+		t.Fatalf("confirmed, and still %q", got.cfg.ID)
+	}
+	if ms, st := d.machinesNow(), d.states(); len(ms) != 1 || st.Absorbed["added"] != "old" {
+		t.Fatalf("confirmed: %d machines listed, absorbed %v", len(ms), st.Absorbed)
+	}
+	if ps := d.pathsOf(old); len(ps) != 2 {
+		t.Fatalf("confirmed: %d paths to the computer", len(ps))
+	}
+
+	handover("added") // pending again (read late: the hub could not say at first)
+	if got := d.machineByID("added"); got != added || len(d.pathsOf(old)) != 1 {
+		t.Fatalf("pending again: stands for %q, %d paths to the confirmed computer", got.cfg.ID, len(d.pathsOf(old)))
+	}
+}

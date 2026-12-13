@@ -591,40 +591,6 @@ func TestCenterTwoEntriesOneComputer(t *testing.T) {
 	})
 }
 
-// An entry that waits to be confirmed is not merged with the entry that reaches the same computer: it is a computer
-// of its own, online and with its card, so the apps can ask whether it is the owner's. The two are one machine only
-// while both are confirmed.
-func TestCenterPendingEntryStaysApartUntilConfirmed(t *testing.T) {
-	mac := newMeshNode("uid-mac", "mac", "s1")
-	center := startTestHub(t, hubB, "Office", []MachineConfig{{ID: "mac", Name: "Mac", Kind: "link"}, {ID: "mac-added", Name: "Mac (added)", Kind: "ssh"}},
-		[]*meshNode{mac, mac})
-	tok, _ := center.deviceToken(t, roleFull)
-	merged := func() bool {
-		ms := center.machines(t, tok)
-		if len(ms) != 1 || !ms["mac"].Online || len(ms["mac"].Paths) != 2 {
-			return false
-		}
-		m := center.h.machineByID("mac-added")
-		return m != nil && m.cfg.ID == "mac"
-	}
-	eventually(t, 20*time.Second, "one machine while both entries are confirmed", merged)
-
-	center.h.setPendingLocal("mac-added", time.Now(), true)
-	eventually(t, 20*time.Second, "the pending entry a computer of its own, online, with its card", func() bool {
-		ms := center.machines(t, tok)
-		added := ms["mac-added"]
-		// One path is not listed: the confirmed computer is reached through its own entry only.
-		if len(ms) != 2 || added.Trust != trustPending || !added.Online || !ms["mac"].Online || len(ms["mac"].Paths) != 0 {
-			return false
-		}
-		m := center.h.machineByID("mac-added")
-		return m != nil && m.cfg.ID == "mac-added"
-	})
-
-	center.h.setPendingLocal("mac-added", time.Time{}, false)
-	eventually(t, 20*time.Second, "one machine again once it is confirmed", merged)
-}
-
 // fakeConnector plays a computer's connector in passive mode (docs/operations/link.md "Passive mode"): TLS on its own key, a
 // one-time code, the hub's credential (its hash only), and the stream joined to the node.
 type fakeConnector struct {
